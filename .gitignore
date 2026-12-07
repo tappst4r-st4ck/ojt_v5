@@ -6,3 +6,4 @@ node_modules/
 !/main/.env.example
 /main/.vercel/
 /main/.next/
+/.claude/settings.local.json
