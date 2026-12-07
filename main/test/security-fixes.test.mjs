@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { findRecordConflict, isDriveId, toCsv } from "../lib/record-validation.mjs";
 import { runWithLocalLock } from "../lib/security-state.mjs";
 
@@ -13,7 +14,7 @@ test("every API write handler checks same-origin and requires an authenticated g
   assert.ok(routeFiles.length > 0);
 
   for (const file of routeFiles) {
-    const source = readFileSync(join(apiRoot.pathname.replace(/^\/([A-Za-z]:)/, "$1"), String(file)), "utf8");
+    const source = readFileSync(join(fileURLToPath(apiRoot), String(file)), "utf8");
     if (!/export async function (POST|PUT|PATCH|DELETE)\b/.test(source)) continue;
     assert.match(source, /isSameOriginMutation\(request\)/, `${file} must reject cross-origin writes`);
     if (String(file).includes("logout")) continue; // clearing your own cookie needs no role
