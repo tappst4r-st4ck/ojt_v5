@@ -7,7 +7,7 @@ const requiredFields = {
 const numericFields = {
   Diplomas: ["durationYears"],
   "Master Schedule": ["diplomaYear", "semester", "lectureUnits", "labUnits"],
-  Courses: ["diplomaYear", "semester", "lecUnits", "labUnits", "totalUnits"],
+  Courses: ["diplomaYear", "semester", "lecUnits", "labUnits", "totalUnits", "kFactor"],
 };
 
 export function validateRecord(collection, record, { requireId = true } = {}) {
@@ -25,6 +25,9 @@ export function validateRecord(collection, record, { requireId = true } = {}) {
     if (record[field] !== undefined && (!Number.isFinite(Number(record[field])) || Number(record[field]) < 0)) {
       return `${field} must be a non-negative number.`;
     }
+  }
+  if (collection === "Courses" && record.kFactor !== undefined && Number(record.kFactor) <= 0) {
+    return "kFactor must be greater than zero.";
   }
   if (collection === "Diplomas" && (!Number.isInteger(Number(record.durationYears)) || Number(record.durationYears) < 1 || Number(record.durationYears) > 6)) {
     return "durationYears must be a whole number between 1 and 6.";

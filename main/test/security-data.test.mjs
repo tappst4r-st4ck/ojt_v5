@@ -79,6 +79,9 @@ test("course numeric fields reject invalid and negative values", () => {
     totalUnits: 4,
   };
   assert.equal(validateRecord("Courses", course), null);
+  assert.equal(validateRecord("Courses", { ...course, kFactor: 1.5 }), null);
+  assert.match(validateRecord("Courses", { ...course, kFactor: 0 }), /greater than zero/);
+  assert.match(validateRecord("Courses", { ...course, kFactor: "invalid" }), /non-negative number/);
   assert.match(validateRecord("Courses", { ...course, diplomaYear: "unknown" }), /number/);
   assert.match(validateRecord("Courses", { ...course, labUnits: -1 }), /non-negative/);
 });

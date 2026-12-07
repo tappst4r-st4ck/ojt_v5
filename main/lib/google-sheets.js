@@ -107,10 +107,11 @@ export const sheetDefinitions = {
     "Total Units",
     "Pre-Requisites",
     "Resultant Qualification",
+    "K-Factor",
   ],
 };
 
-const numericFields = new Set(["durationYears", "diplomaYear", "semester", "lectureUnits", "labUnits", "lecUnits", "totalUnits"]);
+const numericFields = new Set(["durationYears", "diplomaYear", "semester", "lectureUnits", "labUnits", "lecUnits", "totalUnits", "kFactor"]);
 const fieldHeaders = {
   Diplomas: {
     id: "Diploma ID",
@@ -157,6 +158,7 @@ const fieldHeaders = {
     totalUnits: "Total Units",
     prerequisites: "Pre-Requisites",
     qualification: "Resultant Qualification",
+    kFactor: "K-Factor",
   },
 };
 
@@ -193,6 +195,7 @@ function toRecord(tab, row, rowNumber) {
     const index = sheetDefinitions[tab].indexOf(header);
     let value = row[index] ?? "";
     if (field === "durationYears" && value === "") value = 3;
+    if (field === "kFactor" && value === "") value = 1;
     if (numericFields.has(field) && value !== "") value = Number(value);
     record[field] = value;
   }
@@ -202,7 +205,7 @@ function toRecord(tab, row, rowNumber) {
 function toValues(tab, record) {
   return sheetDefinitions[tab].map(header => {
     const field = Object.keys(fieldHeaders[tab]).find(key => fieldHeaders[tab][key] === header);
-    return field ? (record[field] ?? "") : "";
+    return field ? (record[field] ?? (field === "kFactor" ? 1 : "")) : "";
   });
 }
 
@@ -236,6 +239,7 @@ export async function listRecords(tab, { fresh = false } = {}) {
 export async function appendRecord(tab, record) {
   const sheets = await getSheetsClient();
   if (tab === "Diplomas") await ensureDiplomaDurationHeader(sheets, process.env.GOOGLE_SHEETS_ID);
+  if (tab === "Courses") await ensureCourseKFactorHeader(sheets, process.env.GOOGLE_SHEETS_ID);
   const result = await sheets.spreadsheets.values.append({
     spreadsheetId: process.env.GOOGLE_SHEETS_ID,
     range: `${rangeFor(tab)}!A:${String.fromCharCode(64 + sheetDefinitions[tab].length)}`,
@@ -249,6 +253,7 @@ export async function appendRecord(tab, record) {
 
 export async function updateRecord(tab, rowNumber, record) {
   const sheets = await getSheetsClient();
+  if (tab === "Courses") await ensureCourseKFactorHeader(sheets, process.env.GOOGLE_SHEETS_ID);
   const result = await sheets.spreadsheets.values.update({
     spreadsheetId: process.env.GOOGLE_SHEETS_ID,
     range: `${rangeFor(tab)}!A${rowNumber}:${String.fromCharCode(64 + sheetDefinitions[tab].length)}${rowNumber}`,
@@ -311,6 +316,7 @@ export async function initializeSpreadsheet({ seedData }) {
   const results = {};
   for (const [tab, headers] of Object.entries(sheetDefinitions)) {
     if (tab === "Diplomas") await ensureDiplomaDurationHeader(sheets, spreadsheetId);
+    if (tab === "Courses") await ensureCourseKFactorHeader(sheets, spreadsheetId);
     const current = await sheets.spreadsheets.values.get({
       spreadsheetId,
       range: `${rangeFor(tab)}!A1:${String.fromCharCode(64 + headers.length)}1`,
@@ -370,6 +376,50 @@ async function ensureDiplomaDurationHeader(sheets, spreadsheetId) {
     valueInputOption: "RAW",
     requestBody: { values: [[headers[headers.length - 1]]] },
   });
+}
+
+async function ensureCourseKFactorHeader(sheets, spreadsheetId) {
+  const headers = sheetDefinitions.Courses;
+  const response = await sheets.spreadsheets.values.get({
+    spreadsheetId,
+    range: `${rangeFor("Courses")}!A1:${String.fromCharCode(64 + headers.length)}1`,
+  });
+  const current = response.data.values?.[0] ?? [];
+  if (current.length === 0) {
+    await sheets.spreadsheets.values.update({
+      spreadsheetId,
+      range: `${rangeFor("Courses")}!A1:${String.fromCharCode(64 + headers.length)}1`,
+      valueInputOption: "RAW",
+      requestBody: { values: [headers] },
+    });
+    return;
+  }
+  if (current.join("\u0000") === headers.join("\u0000")) return;
+
+  const legacyHeaders = headers.slice(0, -1);
+  if (current.join("\u0000") !== legacyHeaders.join("\u0000")) {
+    throw new Error("The Courses worksheet headers do not match the required schema.");
+  }
+
+  await sheets.spreadsheets.values.update({
+    spreadsheetId,
+    range: `${rangeFor("Courses")}!M1`,
+    valueInputOption: "RAW",
+    requestBody: { values: [[headers[headers.length - 1]]] },
+  });
+  const rows = await sheets.spreadsheets.values.get({
+    spreadsheetId,
+    range: `${rangeFor("Courses")}!A2:A`,
+  });
+  const rowCount = rows.data.values?.length ?? 0;
+  if (rowCount > 0) {
+    await sheets.spreadsheets.values.update({
+      spreadsheetId,
+      range: `${rangeFor("Courses")}!M2:M${rowCount + 1}`,
+      valueInputOption: "RAW",
+      requestBody: { values: Array.from({ length: rowCount }, () => [1]) },
+    });
+  }
 }
 
 export async function importFromSheet(sourceSpreadsheetId) {

@@ -13,6 +13,8 @@
     let googleIdentityInitialized = false;
     let rolePreviewActive = false;
     let rolePreviewEnabled = false;
+    const LAST_VIEW_KEY = 'tesda:last-view';
+    const RESTORABLE_VIEWS = new Set(['dashboard', 'schedule', 'faculty', 'curriculum']);
 
     // --------------------------------------------------------
     let facultyDatabase = [];
@@ -118,6 +120,7 @@
           lec: Number(record.lecUnits || 0),
           lab: Number(record.labUnits || 0),
           total: Number(record.totalUnits || 0),
+          kFactor: Number(record.kFactor ?? 1),
           prereq: record.prerequisites || '',
           qual: record.qualification || '',
         });
@@ -185,10 +188,10 @@
       }
     }
 
-    async function refreshDashboardData() {
+    async function refreshDashboardData({ sessionUser } = {}) {
       const data = await apiRequest('/api/data');
       applyDashboardData(data);
-      setAuthenticatedUser(data.user);
+      setAuthenticatedUser(sessionUser === undefined ? data.user : sessionUser);
       const status = document.getElementById('googleConnectionStatus');
       status.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>Connected';
       status.className = 'inline-flex items-center gap-1.5 text-emerald-700 font-semibold';
@@ -314,6 +317,7 @@
     async function handleSidebarAuthAction() {
       if (rolePreviewActive) {
         rolePreviewActive = false;
+        try { localStorage.removeItem(LAST_VIEW_KEY); } catch {}
         setAuthenticatedUser(null);
         switchView('login');
         return;
@@ -325,6 +329,7 @@
       }
       try {
         await apiRequest('/api/auth/logout', { method: 'POST' });
+        try { localStorage.removeItem(LAST_VIEW_KEY); } catch {}
         setAuthenticatedUser(null);
         await refreshDashboardData();
         showToast('Signed out. The dashboard remains available in read-only mode.');
@@ -338,6 +343,9 @@
     // --------------------------------------------------------
     function switchView(target) {
       currentView = target;
+  if (currentUser && !rolePreviewActive && RESTORABLE_VIEWS.has(target)) {
+    try { localStorage.setItem(LAST_VIEW_KEY, target); } catch {}
+  }
   const views = ['login', 'dashboard', 'schedule', 'faculty', 'curriculum'];
   const sidebar = document.getElementById('appSidebar');
   const content = document.getElementById('contentArea');
@@ -409,7 +417,7 @@
       }
     }
 
-    function printFacultyLoadingReport() {
+    function printFacultyLoadingReport(selectedFacultyId = '') {
       if (currentUserRole !== 'head') {
         showToast('Only the Head Trainer can generate the Faculty Loading Report.');
         return;
@@ -433,6 +441,39 @@
       }
 
       const normalizeName = value => String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const scheduledFaculty = [...new Map(selectedSchedule
+        .map(record => facultyDatabase.find(person =>
+          normalizeName(`${person.firstName} ${person.mi || ''} ${person.lastName}`) === normalizeName(record.assignedTrainer)
+        ))
+        .filter(Boolean)
+        .map(faculty => [String(faculty.id), faculty])).values()]
+        .sort((left, right) => `${left.lastName} ${left.firstName}`.localeCompare(`${right.lastName} ${right.firstName}`));
+
+      if (!selectedFacultyId) {
+        if (scheduledFaculty.length === 0) {
+          showToast('No listed faculty members have schedule rows in the selected filters.');
+          return;
+        }
+        const select = document.getElementById('facultyLoadingTrainerSelect');
+        select.innerHTML = scheduledFaculty.map(faculty => {
+          const name = `${faculty.firstName} ${faculty.mi || ''} ${faculty.lastName}`.replace(/\s+/g, ' ').trim();
+          return `<option value="${escapeHtml(faculty.id)}">${escapeHtml(name)}</option>`;
+        }).join('');
+        document.getElementById('facultyLoadingReportModal').classList.remove('hidden');
+        select.focus();
+        return;
+      }
+
+      const selectedFaculty = scheduledFaculty.find(faculty => String(faculty.id) === String(selectedFacultyId));
+      if (!selectedFaculty) {
+        showToast('The selected faculty member has no schedule in the current filters.');
+        return;
+      }
+      document.getElementById('facultyLoadingReportModal').classList.add('hidden');
+      const selectedFacultyName = `${selectedFaculty.firstName} ${selectedFaculty.mi || ''} ${selectedFaculty.lastName}`.replace(/\s+/g, ' ').trim();
+      const trainerSchedule = selectedSchedule.filter(record =>
+        normalizeName(record.assignedTrainer) === normalizeName(selectedFacultyName)
+      );
       const dayOrder = { monday: 0, tuesday: 1, wednesday: 2, thursday: 3, friday: 4 };
       const dayLabel = { monday: 'Mon', tuesday: 'Tue', wednesday: 'Wed', thursday: 'Thu', friday: 'Fri' };
       const timeValue = value => {
@@ -441,13 +482,19 @@
         const hour = Number(match[1]) % 12 + (match[3].toUpperCase() === 'PM' ? 12 : 0);
         return hour * 60 + Number(match[2]);
       };
-      const rows = selectedSchedule.map(record => {
+      const rows = trainerSchedule.map(record => {
         const trainerKey = normalizeName(record.assignedTrainer);
         const faculty = facultyDatabase.find(person =>
           normalizeName(`${person.firstName} ${person.mi || ''} ${person.lastName}`) === trainerKey
         );
         const lectureUnits = Number(record.lectureUnits || 0);
         const labUnits = Number(record.labUnits || 0);
+        const course = curriculumSections
+          .find(section => section.diploma === record.diplomaCode &&
+            section.yearLevel === String(record.diplomaYear) &&
+            section.semester === String(record.semester))
+          ?.courses.find(item => normalizeName(item.code) === normalizeName(record.courseCode));
+        const kFactor = Number(course?.kFactor ?? 1);
         return {
           facultyKey: faculty?.id || trainerKey || 'unassigned',
           facultyName: faculty
@@ -461,6 +508,8 @@
           lectureUnits,
           labUnits,
           totalUnits: lectureUnits + labUnits / 3,
+          kFactor,
+          weightedUnits: (lectureUnits + labUnits / 3) * kFactor,
           contactHours: lectureUnits + labUnits * 1.5,
           day: record.day || '',
           timeSlot: record.scheduledTime || '',
@@ -521,12 +570,29 @@
         <td colspan="2"></td>
       </tr>`);
 
+      const grandWeightedUnits = rows.reduce((sum, row) => sum + row.weightedUnits, 0);
+      const loadRows = rows.map(row => `<tr>
+        <td>${escapeHtml(row.courseCode)} — ${escapeHtml(row.courseName)}</td>
+        <td>${row.lectureUnits.toFixed(2)}</td>
+        <td>${row.labUnits.toFixed(2)}</td>
+        <td>${row.totalUnits.toFixed(2)}</td>
+        <td>${row.kFactor.toFixed(2)}</td>
+        <td>${row.weightedUnits.toFixed(2)}</td>
+      </tr>`);
+      loadRows.push(`<tr class="grand-total">
+        <td>TOTAL</td>
+        <td>${rows.reduce((sum, row) => sum + row.lectureUnits, 0).toFixed(2)}</td>
+        <td>${rows.reduce((sum, row) => sum + row.labUnits, 0).toFixed(2)}</td>
+        <td>${grandUnits.toFixed(2)}</td>
+        <td></td>
+        <td>${grandWeightedUnits.toFixed(2)}</td>
+      </tr>`);
       const generated = new Intl.DateTimeFormat('en-PH', {
         year: 'numeric', month: 'long', day: 'numeric'
       }).format(new Date());
       const preparedBy = currentUser?.name || 'Head Trainer Preview';
       const logoUrl = new URL('/tesda%20logo.jpg', window.location.href).href;
-      const reportTitle = `Faculty Loading Report - ${diplomaCode} Y${diplomaYear} S${semester} ${schoolYear}`;
+      const reportTitle = `Faculty Loading Report - ${selectedFacultyName} - ${diplomaCode} Y${diplomaYear} S${semester} ${schoolYear}`;
 
       const columns = [
         '#', 'Faculty Name', 'Role', 'Dept', 'Course Code', 'Course Name', 'Type',
@@ -567,6 +633,19 @@
   tfoot { display: table-row-group; }
   .subtotal td { background: #f1f1f1; font-weight: 700; }
   .grand-total td { background: #dfe4ea; font-weight: 700; border-top: 1.2pt solid #111; }
+  .load-details { break-before: page; page-break-before: always; }
+  .load-details h2 { margin: 0 0 2mm; font-size: 11pt; }
+  .load-details .load-title { border: .6pt solid #333; padding: 1.5mm; font-weight: 700; }
+  .load-table { margin-top: 1.5mm; }
+  .load-table th, .load-table td { padding: 1.4mm 1mm; }
+  .load-table th { background: #fff; }
+  .load-table .grand-total td, .preparations td { background: #f5c9ad; }
+  .preparations td { text-align: left; font-weight: 700; }
+  .load-summary { margin-top: 5mm; }
+  .load-summary td { padding: 2mm; }
+  .remaining-negative { color: #d00; font-weight: 700; }
+  .calculation-notes { margin-top: 5mm; font-size: 7pt; line-height: 1.5; }
+  .calculation-notes p { margin: 1mm 0; }
   .report-summary { margin-top: 2.5mm; padding: 2mm; border: .8pt solid #333; font-size: 7pt; font-weight: 700; text-align: center; }
   .signatures { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8mm; margin-top: 10mm; text-align: center; font-size: 7pt; }
   .signature-line { display: block; height: 8mm; margin-bottom: 1.5mm; border-bottom: .6pt solid #222; }
@@ -597,17 +676,60 @@
     <thead><tr>${columns.map(column => `<th scope="col">${column}</th>`).join('')}</tr></thead>
     <tbody>${tableRows.join('')}</tbody>
   </table>
-  <div class="report-summary">Total Faculty: ${facultyGroups.size} | Total Courses: ${rows.length} | Total Units: ${grandUnits.toFixed(2)} | Total Contact Hrs: ${grandContactHours.toFixed(1)}</div>
+  <div class="report-summary">Faculty: ${escapeHtml(selectedFacultyName)} | Total Courses: ${rows.length} | Total Units: ${grandUnits.toFixed(2)} | Total Contact Hrs: ${grandContactHours.toFixed(1)} | Weighted Units: ${grandWeightedUnits.toFixed(2)}</div>
   <footer class="signatures">
     <div><span class="signature-line"></span>Prepared by</div>
     <div><span class="signature-line"></span>Noted by</div>
     <div><span class="signature-line"></span>Approved by</div>
   </footer>
+  <section class="load-details">
+    <header class="report-header">
+      <img class="logo" src="${escapeHtml(logoUrl)}" alt="TESDA Region XI seal">
+      <div class="title-block">
+        <p class="region">TESDA Region XI · ${escapeHtml(selectedFacultyName)}</p>
+        <h1>COURSE LOAD DETAILS</h1>
+      </div>
+    </header>
+    <table class="load-table">
+      <colgroup><col style="width:42%"><col style="width:12%"><col style="width:12%"><col style="width:12%"><col style="width:10%"><col style="width:12%"></colgroup>
+      <thead><tr><th>Course</th><th>Lecture Hours/Week</th><th>Lab Hours/Week</th><th>Course Units</th><th>K-Factor</th><th>Weighted Teaching Units</th></tr></thead>
+      <tbody>${loadRows.join('')}
+        <tr class="preparations"><td colspan="6">COURSE PREPARATIONS <strong>${rows.length}</strong></td></tr>
+      </tbody>
+    </table>
+    <h2 class="load-title" style="margin-top:5mm">SUMMARY</h2>
+    <table class="load-summary">
+      <thead><tr><th>Total Teaching Hours/Week</th><th>Total Preparation Hours/Week</th><th>Total Weighted Teaching Units</th><th>Remaining Working Hours/Week</th></tr></thead>
+      <tbody><tr>
+        <td>${grandWeightedUnits.toFixed(2)}</td>
+        <td>${grandWeightedUnits.toFixed(2)}</td>
+        <td>${grandWeightedUnits.toFixed(2)}</td>
+        <td class="${40 - grandWeightedUnits * 2 < 0 ? 'remaining-negative' : ''}">${(40 - grandWeightedUnits * 2).toFixed(2)}</td>
+      </tr></tbody>
+    </table>
+    <div class="calculation-notes">
+      <p><strong>Notes:</strong></p>
+      <p><strong>Total Working Hours/Week:</strong> 40 hours (8am to 5pm with a 1-hour lunch break from 12pm to 1pm).</p>
+      <p><strong>Remaining Hours per Week:</strong> 40 hours − (Teaching Hours + Preparation Hours).</p>
+      <p><strong>Total Units Calculation:</strong> Lecture Hours/Week + (Lab Hours/Week ÷ 3).</p>
+      <p><strong>Weighted Teaching Units:</strong> Total Units × K-Factor.</p>
+      <p><strong>Adjusted Hours:</strong> Teaching and preparation hours use weighted teaching units.</p>
+    </div>
+  </section>
 </main>
 </body>
 </html>`;
 
       printReport(reportHtml, reportTitle, 'Choose "Save as PDF" as the destination to download the landscape report.');
+    }
+
+    function closeFacultyLoadingReportModal() {
+      document.getElementById('facultyLoadingReportModal').classList.add('hidden');
+    }
+
+    function selectFacultyLoadingReportTrainer(event) {
+      event.preventDefault();
+      printFacultyLoadingReport(document.getElementById('facultyLoadingTrainerSelect').value);
     }
 
     // Print from a hidden in-page iframe (no pop-up). The browser's print dialog
@@ -1486,9 +1608,6 @@
           <td class="py-3 px-3 border-b border-slate-100 text-center">
             <div class="flex items-center justify-center gap-1">
               ${currentUserRole === 'head' ? `
-                <button data-faculty-add class="px-2 py-1 rounded-md text-slate-600 hover:bg-slate-100 hover:text-slate-900 text-[11px] font-semibold transition">
-                  Add
-                </button>
                 <button data-faculty-edit="${escapeHtml(f.id)}" class="px-2 py-1 rounded-md text-slate-600 hover:bg-slate-100 hover:text-slate-900 text-[11px] font-semibold transition">
                   Edit
                 </button>
@@ -1504,9 +1623,6 @@
         `;
         tbody.appendChild(tr);
       });
-      tbody.querySelectorAll('[data-faculty-add]').forEach(button =>
-        button.addEventListener('click', () => openFacultyModal('add'))
-      );
       tbody.querySelectorAll('[data-faculty-edit]').forEach(button =>
         button.addEventListener('click', () => openFacultyModal('edit', button.dataset.facultyEdit))
       );
@@ -1649,7 +1765,7 @@
       const container = document.getElementById('curriculumContainers');
       container.innerHTML = '';
       const isHead = currentUserRole === 'head';
-      const columnCount = isHead ? 8 : 7;
+      const columnCount = isHead ? 9 : 8;
 
       const codes = [...new Set([
         ...curriculumDiplomas.map(diploma => diploma.code),
@@ -1696,6 +1812,13 @@
               <span class="material-symbols-outlined ml-1 text-[20px] text-slate-500 transition-transform duration-200 group-open:rotate-180">expand_more</span>
             </div>
           </summary>
+          ${isHead ? `
+            <div class="flex justify-end border-t border-slate-100 px-5 py-2">
+              <button class="btn-secondary" data-add-course="${escapeHtml(code)}" type="button">
+                <span class="material-symbols-outlined text-[16px]">add</span>Add Course
+              </button>
+            </div>
+          ` : ''}
           <div class="overflow-x-auto custom-scroll border-t border-slate-100">
             <table class="w-full text-left text-[13px] border-collapse min-w-[780px]">
               <thead>
@@ -1705,6 +1828,7 @@
                   <th class="th text-center w-24">Lec Units</th>
                   <th class="th text-center w-24">Lab Units</th>
                   <th class="th text-center w-24">Total Units</th>
+                  <th class="th text-center w-24">K-Factor</th>
                   <th class="th w-32">Pre-requisites</th>
                   <th class="th">Resultant Qualification</th>
                   ${isHead ? '<th class="th text-center w-24">Actions</th>' : ''}
@@ -1727,6 +1851,7 @@
                       <td class="py-3 px-3 border-b border-slate-100 text-center tabular-nums text-slate-600">${c.lec}</td>
                       <td class="py-3 px-3 border-b border-slate-100 text-center tabular-nums text-slate-600">${c.lab}</td>
                       <td class="py-3 px-3 border-b border-slate-100 text-center tabular-nums font-semibold text-blue-700">${c.total}</td>
+                      <td class="py-3 px-3 border-b border-slate-100 text-center tabular-nums text-slate-600">${c.kFactor.toFixed(2)}</td>
                       <td class="py-3 px-3 border-b border-slate-100 text-slate-500 text-xs">${escapeHtml(c.prereq)}</td>
                       <td class="py-3 px-3 border-b border-slate-100">
                         <span class="pill bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200">
@@ -1749,6 +1874,9 @@
           </div>
         `;
         container.appendChild(panel);
+        panel.querySelector('[data-add-course]')?.addEventListener('click', event => {
+          openAddCurriculumModal('course', event.currentTarget.dataset.addCourse);
+        });
         panel.querySelectorAll('[data-edit-section]').forEach(button => {
           button.addEventListener('click', () => {
             openEditCurriculumCourse(button.dataset.editSection, Number(button.dataset.editCourse));
@@ -1966,6 +2094,7 @@
           document.getElementById('curricCourseName').value = course.name;
           document.getElementById('curricLecUnits').value = course.lec;
           document.getElementById('curricLabUnits').value = course.lab;
+          document.getElementById('curricKFactor').value = course.kFactor;
           document.getElementById('curricPrereq').value = course.prereq;
           document.getElementById('curricQual').value = course.qual;
         }
@@ -2252,6 +2381,7 @@
 
         const lec = parseInt(document.getElementById('curricLecUnits').value, 10);
         const lab = parseInt(document.getElementById('curricLabUnits').value, 10);
+        const kFactor = Number(document.getElementById('curricKFactor').value);
         const record = {
           id: course.id,
           diplomaCode: section.diploma,
@@ -2263,6 +2393,7 @@
           lecUnits: lec,
           labUnits: lab,
           totalUnits: lec + lab,
+          kFactor,
           prerequisites: document.getElementById('curricPrereq').value.trim(),
           qualification: document.getElementById('curricQual').value.trim(),
         };
@@ -2287,6 +2418,7 @@
       const name = document.getElementById('curricCourseName').value;
       const lec = parseInt(document.getElementById('curricLecUnits').value, 10);
       const lab = parseInt(document.getElementById('curricLabUnits').value, 10);
+      const kFactor = Number(document.getElementById('curricKFactor').value);
       const prereq = document.getElementById('curricPrereq').value;
       const qual = document.getElementById('curricQual').value;
 
@@ -2302,6 +2434,7 @@
         lecUnits: lec,
         labUnits: lab,
         totalUnits: lec + lab,
+        kFactor,
         prerequisites: prereq.trim(),
         qualification: qual.trim(),
       };
@@ -2326,7 +2459,8 @@
     // --------------------------------------------------------
     const pageActions = {
       switchView, startRolePreview, handleSidebarAuthAction, handleQuickAddAction,
-      printFacultyLoadingReport, printCurriculumReport, uploadCurriculumToDrive, showToast,
+      printFacultyLoadingReport, closeFacultyLoadingReportModal, selectFacultyLoadingReportTrainer,
+      printCurriculumReport, uploadCurriculumToDrive, showToast,
       renderTimetable, renderDashboard, renderCurriculumSections,
       syncScheduleToDashboardFilters, syncDashboardToScheduleFilters,
       handleFacultySearch, filterFaculty, openFacultyModal, closeFacultyFormModal, handleSaveFaculty,
@@ -2364,17 +2498,39 @@
       curriculumDiplomas = [];
       curriculumSections = [];
       scheduleEntries = [];
-      setAuthenticatedUser(null);
-      switchView('login');
-      document.body.removeAttribute('data-loading');
       const identityInitialization = initializeGoogleIdentity();
+      let sessionUser = null;
+      let sessionError = null;
       try {
-        await refreshDashboardData();
+        const session = await apiRequest('/api/auth/me');
+        sessionUser = session.user || null;
+      } catch (error) {
+        sessionError = error;
+      }
+
+      setAuthenticatedUser(sessionUser);
+      try {
+        await refreshDashboardData({ sessionUser });
       } catch (error) {
         const status = document.getElementById('googleConnectionStatus');
         status.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>Unavailable`;
         showToast(error.message);
       }
+
+      if (sessionUser) {
+        let lastView = '';
+        try { lastView = localStorage.getItem(LAST_VIEW_KEY) || ''; } catch {}
+        switchView(RESTORABLE_VIEWS.has(lastView) ? lastView : 'schedule');
+      } else {
+        try { localStorage.removeItem(LAST_VIEW_KEY); } catch {}
+        switchView('login');
+      }
       await identityInitialization;
+      if (sessionError) {
+        const message = document.getElementById('authMessage');
+        message.textContent = 'Could not verify the current session. Please sign in again.';
+        message.classList.remove('hidden');
+      }
+      document.body.removeAttribute('data-loading');
       // rolePreviewEnabled shows the buttons; do NOT auto-start — user picks role or signs in
     });

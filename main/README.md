@@ -29,13 +29,15 @@ Rate limiting and failed-login lockout use Upstash Redis in production. The app 
 The setup endpoint creates these worksheets and writes their column headers:
 
 - `Diplomas`: Diploma ID, Diploma Code, Diploma Name, Diploma Years
-- `Courses`: Course ID, Diploma Code, Diploma Name, Diploma Year, Semester, Course Code, Course Name, Lec Units, Lab Units, Total Units, Pre-Requisites, Resultant Qualification
+- `Courses`: Course ID, Diploma Code, Diploma Name, Diploma Year, Semester, Course Code, Course Name, Lec Units, Lab Units, Total Units, Pre-Requisites, Resultant Qualification, K-Factor
 - `Faculty`: Faculty ID, Last Name, First Name, M.I., Department, Role, Qualifications, Mobile Number, Contact Email
 - `Master Schedule`: Schedule ID, Diploma Code, Diploma Name, Course Code, Course Name, Scheduled Time, Assigned Trainer, Lecture Units, Lab Units, Diploma Year, Semester, School Year, Day
 
 The endpoint is `POST /api/setup`. Send `{"seed": true}` to seed each empty worksheet with the dashboard's existing prototype sample data, or `{"seed": false}` to create only the headers. Existing non-empty worksheets are preserved. The sample data does not contain a Head Trainer account.
 
 Existing Diploma worksheets with the original three-column header are migrated by appending `Diploma Years`; existing programs default to three years. New Diploma records must specify a whole number from 1 through 6.
+
+Existing Courses worksheets are migrated by appending `K-Factor`; existing courses default to `1.0`. Set each course's factor in the Curriculum editor. Faculty Loading Reports use the selected trainer's schedule and calculate weighted teaching units as `(Lecture Hours + Lab Hours / 3) × K-Factor`.
 
 After seeding, add the initial Head Trainer row directly in the `Faculty` worksheet. Use a unique Faculty ID, the exact Google sign-in email, and the role `Head Trainer`. This is required before that account can receive editing access. A signed-in faculty member with any other role is read-only.
 

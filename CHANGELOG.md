@@ -8,8 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Session restore** — Verify the existing session on refresh and restore the last workspace view for authenticated Head Trainers and Trainees; invalid or missing sessions return to login.
+- **Faculty Database** — Removed the redundant Add action from each faculty row; use the page-level Add Faculty button instead.
+- **Curriculum Hub** — Added an Add Course button to each diploma panel; the course form opens with that diploma preselected.
 - **UI redesign** — Clean bento layout for login, sidebar, dashboard KPIs, schedule, faculty and curriculum views (Tailwind CDN, Plus Jakarta Sans + Inter, Material Symbols).
-- **Faculty Loading Report** — Prints A4 landscape from an in-page frame (no pop-up); choose "Save as PDF" in the print dialog.
+- **Faculty Loading Report** — Select a scheduled trainer and print their schedule plus a second page with Course Load Details and workload summary. Course K-Factors are configurable in the Curriculum editor; existing Courses sheets migrate with a default factor of 1.0. Preparation hours equal weighted teaching units, and remaining hours use a 40-hour workweek.
 - **Legibility** — Grey text darkened to meet WCAG AA contrast (slate-300/400 → slate-500; slate-600 on slate-100 backgrounds). Nothing is smaller than 11px, and body copy is at least 12px. Pills, the PoC badge and inline code chips have more breathing room.
 - **Roles** — `Head Trainer` is the only editor role; the unused `Head Trainer Admin` role was removed.
 - **Curriculum Hub** — One collapsible panel per diploma with a single table split by year/semester (panels stay open across refreshes). Add Course / Add a Diploma switch slides between modes.

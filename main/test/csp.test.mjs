@@ -46,6 +46,13 @@ test("every declarative data-* action is registered", () => {
   }
 });
 
+test("startup verifies the session before restoring a saved workspace view", () => {
+  const startup = js.slice(js.indexOf("window.addEventListener('DOMContentLoaded'"));
+  assert.ok(startup.indexOf("apiRequest('/api/auth/me')") < startup.indexOf("switchView(RESTORABLE_VIEWS.has(lastView)"));
+  assert.match(startup, /setAuthenticatedUser\(sessionUser\)/);
+  assert.match(startup, /localStorage\.removeItem\(LAST_VIEW_KEY\)/);
+});
+
 test("compiled dashboard CSS is up to date with its sources", async () => {
   const { buildCss } = await import("../scripts/build-css.mjs");
   const lf = text => text.replace(/\r\n/g, "\n"); // git may check the file out with CRLF on Windows
